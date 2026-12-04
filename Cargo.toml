@@ -19,6 +19,8 @@ default = ["alloc"]
 alloc = []
 ## Serialize exactly like `Range<usize>` and validate on deserialize.
 serde = ["dep:serde"]
+## Conversions with `core::range::Range<usize>`. Needs Rust 1.96.
+new_range = []
 
 [dependencies]
 serde = { version = "1", optional = true, default-features = false }
@@ -43,3 +45,4 @@ harness = false
 
 [package.metadata.docs.rs]
 all-features = true
+rustdoc-args = ["--cfg", "docsrs"]

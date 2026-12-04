@@ -122,12 +122,34 @@ impl Message {
 /// | `SmallRange<u64, 16>` | 8 | 2<sup>48</sup> − 1 | 65,534 |
 /// | `SmallRange<u64, 32>` | 8 | 2<sup>32</sup> − 1 | 2<sup>32</sup> − 2 |
 ///
+/// The largest length is one less than the field could count: `LEN_BITS = 8`
+/// holds lengths up to 254, not 255. If the lengths come from a `u8` or a
+/// `u16`, give the field one more bit than that type has.
+///
 /// `LEN_BITS` must be at least 1 and less than the storage width. Any other
-/// split is rejected at compile time:
+/// split is rejected when the code is built (`cargo check` does not
+/// instantiate the check and accepts it):
 ///
 /// ```compile_fail
 /// let r = small_range::SmallRange::<u32, 32>::new(0, 1);
 /// ```
+///
+/// # Constants
+///
+/// Every constructor and accessor is a `const fn`. A range that does not fit
+/// is a compile error when it is built in a constant:
+///
+/// ```compile_fail
+/// use small_range::SmallRange;
+/// const TOO_LONG: SmallRange<u32, 8> = SmallRange::new(0, 300);
+/// ```
+///
+/// # Layout
+///
+/// A `SmallRange<S, LEN_BITS>` has the size and alignment of `S`, and
+/// `Option<SmallRange<S, LEN_BITS>>` has them too, with `None` stored as the
+/// zero word. The encoding of the word, described under
+/// [`to_bits`](Self::to_bits), does not change within a major version.
 ///
 /// # Ordering
 ///
@@ -735,6 +757,33 @@ mod alloc_impls {
         #[inline]
         fn index_mut(&mut self, range: SmallRange<S, LEN_BITS>) -> &mut str {
             &mut self[range.to_range()]
+        }
+    }
+}
+
+// The feature raises the required Rust version to 1.96 for those who enable it.
+#[cfg(feature = "new_range")]
+#[allow(clippy::incompatible_msrv)]
+mod new_range_impls {
+    use super::{OutOfRange, SmallRange, SmallRangeStorage};
+    use core::range::Range;
+
+    impl<S: SmallRangeStorage, const LEN_BITS: u32> From<SmallRange<S, LEN_BITS>> for Range<usize> {
+        #[inline]
+        fn from(range: SmallRange<S, LEN_BITS>) -> Range<usize> {
+            Range {
+                start: range.start(),
+                end: range.end(),
+            }
+        }
+    }
+
+    impl<S: SmallRangeStorage, const LEN_BITS: u32> TryFrom<Range<usize>> for SmallRange<S, LEN_BITS> {
+        type Error = OutOfRange;
+
+        #[inline]
+        fn try_from(range: Range<usize>) -> Result<Self, OutOfRange> {
+            Self::try_from(range.start..range.end)
         }
     }
 }
