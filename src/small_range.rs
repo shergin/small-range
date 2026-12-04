@@ -578,6 +578,9 @@ impl<S: SmallRangeStorage, const LEN_BITS: u32> SmallRange<S, LEN_BITS> {
     /// Rebuilds a range from a packed word, or `None` if the word is not a
     /// valid encoding.
     ///
+    /// When the storage is wider than `usize`, a word whose start or end does
+    /// not fit `usize` is also `None`.
+    ///
     /// ```
     /// use small_range::SmallRange;
     /// type R = SmallRange<u32, 8>;
