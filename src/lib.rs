@@ -15,5 +15,4 @@ mod serde_impls;
 pub use small_range::{OutOfRange, SmallRange, SmallRangeStorage};
 
 #[cfg(test)]
-#[path = "tests/small_range_tests.rs"]
 mod tests;

@@ -10,6 +10,7 @@ use core::ops::Range;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
+use super::clamp;
 use crate::{OutOfRange, SmallRange};
 
 type R16 = SmallRange<u16, 8>;
@@ -49,7 +50,9 @@ fn option_is_free_for_every_split() {
 #[test]
 fn versus_std_range() {
     assert_eq!(size_of::<Option<Range<u32>>>(), 12);
-    assert_eq!(size_of::<Option<Range<usize>>>(), 24);
+    // 24 bytes on 64-bit targets, 12 on 32-bit ones.
+    assert_eq!(size_of::<Range<usize>>(), 2 * size_of::<usize>());
+    assert_eq!(size_of::<Option<Range<usize>>>(), 3 * size_of::<usize>());
     assert_eq!(size_of::<Option<R64>>(), 8);
 }
 
@@ -82,11 +85,11 @@ fn capacities() {
     assert_eq!(R64::MAX_START, u32::MAX as usize);
     assert_eq!(R64::MAX_LEN, u32::MAX as usize - 1);
 
-    assert_eq!(Wide::MAX_START, (1 << 48) - 1);
+    assert_eq!(Wide::MAX_START, clamp((1 << 48) - 1));
     assert_eq!(Wide::MAX_LEN, 65_534);
 
     assert_eq!(SmallRange::<u64, 63>::MAX_START, 1);
-    assert_eq!(SmallRange::<u64, 63>::MAX_LEN, (1u64 << 63) as usize - 2);
+    assert_eq!(SmallRange::<u64, 63>::MAX_LEN, clamp((1 << 63) - 2));
 
     assert_eq!(SmallRange::<u32, 1>::MAX_START, (1 << 31) - 1);
     assert_eq!(SmallRange::<u32, 1>::MAX_LEN, 0);
@@ -470,16 +473,30 @@ mod proptest_tests {
             prop_assert_eq!(Hop::from_bits(r.to_bits()), Some(r));
         }
 
+        // `start + len` can overflow a 32-bit `usize` for these two, and
+        // then the range must be rejected.
         #[test]
         fn roundtrip_r64(start in 0usize..=R64::MAX_START, len in 0usize..=R64::MAX_LEN) {
-            let r = R64::new(start, start + len);
-            prop_assert_eq!(r.to_range(), start..start + len);
+            match start.checked_add(len) {
+                Some(end) => {
+                    let r = R64::new(start, end);
+                    prop_assert_eq!(r.to_range(), start..end);
+                    prop_assert_eq!(R64::try_from_start_len(start, len), Some(r));
+                }
+                None => prop_assert_eq!(R64::try_from_start_len(start, len), None),
+            }
         }
 
         #[test]
         fn roundtrip_wide(start in 0usize..=Wide::MAX_START, len in 0usize..=Wide::MAX_LEN) {
-            let r = Wide::new(start, start + len);
-            prop_assert_eq!(r.to_range(), start..start + len);
+            match start.checked_add(len) {
+                Some(end) => {
+                    let r = Wide::new(start, end);
+                    prop_assert_eq!(r.to_range(), start..end);
+                    prop_assert_eq!(Wide::try_from_start_len(start, len), Some(r));
+                }
+                None => prop_assert_eq!(Wide::try_from_start_len(start, len), None),
+            }
         }
 
         #[test]
@@ -525,38 +542,5 @@ mod proptest_tests {
             let y = Hop::new(b, b + lb);
             prop_assert_eq!(x.cmp(&y), (a, la).cmp(&(b, lb)));
         }
-    }
-}
-
-// =============================================================================
-// serde
-// =============================================================================
-
-#[cfg(feature = "serde")]
-mod serde_tests {
-    use super::*;
-
-    #[test]
-    fn serializes_as_start_and_end() {
-        let json = serde_json::to_string(&Hop::new(3, 7)).unwrap();
-        assert_eq!(json, r#"{"start":3,"end":7}"#);
-        let back: Hop = serde_json::from_str(&json).unwrap();
-        assert_eq!(back, Hop::new(3, 7));
-    }
-
-    #[test]
-    fn deserialize_validates() {
-        let err = serde_json::from_str::<Hop>(r#"{"start":9,"end":3}"#).unwrap_err();
-        assert!(format!("{err}").contains("start exceeds end"), "{err}");
-        let err = serde_json::from_str::<Hop>(r#"{"start":0,"end":1000}"#).unwrap_err();
-        assert!(format!("{err}").contains("does not fit"), "{err}");
-    }
-
-    #[test]
-    fn option_roundtrip() {
-        let v: Vec<Option<Hop>> = vec![None, Some(Hop::default()), Some(Hop::new(1, 2))];
-        let json = serde_json::to_string(&v).unwrap();
-        let back: Vec<Option<Hop>> = serde_json::from_str(&json).unwrap();
-        assert_eq!(back, v);
     }
 }
