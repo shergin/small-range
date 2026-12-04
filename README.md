@@ -25,9 +25,11 @@ assert_eq!(data[r].len(), 10);
 
 ## Why
 
-`Range<usize>` is 16 bytes, `Option<Range<usize>>` is 24, and neither is
-`Copy`. Code that stores many ranges usually stores them in `usize` because
-that is what slicing wants, even when the values are small.
+`Range<usize>` is 16 bytes and `Option<Range<usize>>` is 24. Code that
+stores many ranges usually stores them in `usize` because that is what
+slicing wants, even when the values are small. `core::ops::Range` is also not
+`Copy`. Since Rust 1.96 `core::range::Range` is, but it is the same size: 16
+bytes, and 24 in an `Option`.
 
 `SmallRange<S, LEN_BITS>` stores `start` and `len` in one word of type `S`.
 The low `LEN_BITS` bits hold `len + 1`, so the word is never zero and
@@ -48,8 +50,15 @@ the word on `start`:
 | `SmallRange<u64, 24>` | 8 | 2<sup>40</sup> − 1 | 2<sup>24</sup> − 2 |
 | `SmallRange<u64, 32>` | 8 | 2<sup>32</sup> − 1 | 2<sup>32</sup> − 2 |
 
+**The largest length is 2<sup>`LEN_BITS`</sup> − 2, not
+2<sup>`LEN_BITS`</sup> − 1**: one value of the length field is the niche that
+makes `Option` free. `SmallRange<u32, 8>` holds lengths up to 254, so lengths
+that come from a `u8` need `LEN_BITS = 9`, and lengths that come from a `u16`
+need 17.
+
 `LEN_BITS` must be at least 1 and less than the storage width; anything else
-fails to compile. `MAX_START` and `MAX_LEN` are associated constants.
+fails to build. `MAX_START`, `MAX_LEN`, `START_BITS` and `LEN_BITS` are
+associated constants.
 
 ```rust
 use small_range::SmallRange;
@@ -62,8 +71,8 @@ assert_eq!(SmallRange::<u64, 32>::MAX_START, u32::MAX as usize);
 ## Construction
 
 `new` panics when the range does not fit, in release builds too. `try_new`
-returns `None` instead and compiles branch-free. Both check `start <= end`,
-`start <= MAX_START` and `end - start <= MAX_LEN`.
+returns `None` instead; its checks are combined without branching. Both check
+`start <= end`, `start <= MAX_START` and `end - start <= MAX_LEN`.
 
 ```rust
 use small_range::SmallRange;
@@ -75,12 +84,43 @@ assert_eq!(R::try_new(0, 255), None);        // length 255 > MAX_LEN
 assert_eq!(R::from_start_len(3, 4), R::new(3, 7));
 assert_eq!(R::try_from(3..7), Ok(R::new(3, 7)));
 assert!(R::try_from(0..1000).is_err());
+
+// `EMPTY` is `0..0`, the same as `default()`.
+assert_eq!(R::EMPTY, R::new(0, 0));
+
+// Open a range at a position and close it once the end is known.
+let open = R::new(5, 5);
+assert_eq!(open.with_end(9), R::new(5, 9));
 ```
 
 The panic message names the type and the limits:
 
 ```text
-small_range::small_range::SmallRange<u32, 8>: range 0..300 does not fit: max start is 16777215, max length is 254
+SmallRange<u32, 8>: range 0..300 does not fit: max start is 16777215, max length is 254
+```
+
+Every constructor and accessor is a `const fn`, so ranges can be built and
+read in `const` and `static` items:
+
+```rust
+use small_range::SmallRange;
+type R = SmallRange<u32, 8>;
+
+const HEADER: R = R::new(0, 16);
+static BODY: R = R::from_start_len(16, 200);
+const TOTAL: usize = HEADER.len() + BODY.len();
+const TOO_LONG: Option<R> = R::try_new(0, 300);
+
+assert_eq!(TOTAL, 216);
+assert_eq!(TOO_LONG, None);
+```
+
+A constant built with `new` that does not fit is a compile error, with the
+same message:
+
+```rust,compile_fail
+use small_range::SmallRange;
+const TOO_LONG: SmallRange<u32, 8> = SmallRange::new(0, 300);
 ```
 
 `unsafe fn new_unchecked` skips the checks for callers that have already
@@ -100,7 +140,7 @@ assert!(r.contains(6));
 assert!(r.overlaps(R::new(7, 20)));
 
 // Iteration yields usize.
-let items: Vec<usize> = r.into_iter().collect();
+let items: Vec<usize> = r.iter().collect();
 assert_eq!(items, vec![5, 6, 7]);
 for i in &r {
     assert!(r.contains(i));
@@ -112,13 +152,15 @@ let v = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
 assert_eq!(&v[r], &[5, 6, 7]);
 assert_eq!(&"abcdefghij"[r], "fgh");
 
-// Conversions to and from std.
+// Conversions to and from std, and comparison both ways.
 let std: core::ops::Range<usize> = r.into();
 assert_eq!(std, 5..8);
 assert_eq!(r.to_range(), 5..8);
+assert!(r == (5..8) && (5..8) == r);
 
-// Debug prints like a std range.
+// Debug prints like a std range, format flags included.
 assert_eq!(format!("{r:?}"), "5..8");
+assert_eq!(format!("{r:#x?}"), "0x5..0x8");
 
 // Ord sorts by start, then by length.
 let mut v = [R::new(3, 9), R::new(1, 2), R::new(3, 4)];
@@ -164,19 +206,40 @@ and for byte-aligned splits the compiler reads it with a narrow load.
   `new` panics and `try_new` returns `None`; pick the split from your data.
 - **`usize` storage is platform-sized.** `SmallRange<usize, N>` has 32-bit
   halves on 32-bit targets. Prefer `u32` or `u64` for a portable layout.
+- **Other containers need `to_range()`.** `Index` is implemented for slices,
+  arrays, `str`, `Vec` and `String`. A container with its own `Index` impl,
+  such as `SmallVec`, needs `v[r.to_range()]`.
+- **No `slice.get(r)`.** `get` takes a `SliceIndex`, which std seals against
+  outside impls. Use `slice.get(r.to_range())`.
+- **An invalid split fails at build time, not at `cargo check`.** The check
+  runs when the type is instantiated, which `cargo check` does not do.
 - **The byte order of the word is the platform's.** Serialize through the
-  `serde` feature, which writes `start` and `end`, rather than through the
-  raw bits.
+  `serde` feature, which writes the same as `Range<usize>`, rather than
+  through the raw bits.
 
 ## Features
 
 - `alloc` (default): `Index` impls for `Vec<T>` and `String`. Slices, arrays
   and `str` work without it.
-- `serde`: `Serialize` as `{ "start": .., "end": .. }` and `Deserialize` with
-  the same validation as `try_new`.
+- `serde`: serializes exactly like `Range<usize>`, so the wire format is the
+  same in every serde format (`{"start":3,"end":7}` in JSON), and a
+  `Range<usize>` written earlier reads back as a `SmallRange`. Deserializing
+  applies the same checks as `try_new`. Depends on `serde` without
+  `serde_derive`.
+- `new_range`: `From<SmallRange<..>>` for `core::range::Range<usize>` and
+  `TryFrom<core::range::Range<usize>>`. Needs Rust 1.96.
 
 The crate is `no_std` and has no required dependencies. Minimum supported
-Rust version is 1.85.
+Rust version is 1.85, or 1.96 with `new_range`.
+
+## When not to use it
+
+If ranges are not stored in bulk, the size does not matter and
+`Range<usize>` needs no capacity planning. If 8 bytes per range is fine and
+`Option` does not need to be free, `Range<u32>` is simpler: no split to
+choose and no lengths to bound, at the cost of casting to `usize` to index
+and 12 bytes for `Option<Range<u32>>`. `SmallRange<u64, 32>` holds the same
+values in 8 bytes with or without the `Option`.
 
 ## Migrating from 1.x
 
@@ -190,8 +253,11 @@ Rust version is 1.85.
   of a given range changed. Nothing that persisted raw bits is compatible.
 - `contains` and `overlaps` take their arguments by value.
 - `Debug` prints `10..20` instead of a struct.
+- Constructors and accessors are `const fn`.
 - `Ord`, `From<SmallRange> for Range<usize>`, `TryFrom<Range<usize>>`,
-  `from_start_len`, `to_bits`, `from_bits` and slice indexing are new.
+  comparison with `Range<usize>`, `from_start_len`, `with_end`, `iter`,
+  `EMPTY`, `to_bits`, `from_bits`, slice indexing and the `serde` feature are
+  new.
 
 ## Benchmarks
 
