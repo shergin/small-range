@@ -203,8 +203,8 @@ hand-rolled `{u32, NonZeroU32}` struct. The short version: a graph walk over
 three-state memo lookups gain 2x to 3x, sorting by the derived `Ord` is 1.8x
 faster than a key extraction, and slicing or iterating through the range costs
 the same as through `Range`. The benches draw their results as terminal
-charts with `malevich`, and `cargo bench --bench charts -- --write`
-regenerates the charts and tables in BENCHMARKS.md from the recorded runs.
+charts with `malevich`, and
+`cargo bench -p small_range_benches --bench charts -- --write` regenerates the charts and tables in BENCHMARKS.md from the recorded runs.
 
 ## License
 

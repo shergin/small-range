@@ -52,11 +52,11 @@ jobs:
         with:
           components: rustfmt, clippy
       - run: cargo fmt --check
-      - run: cargo clippy --all-targets --all-features
+      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - run: cargo doc --no-deps --all-features
         env:
           RUSTDOCFLAGS: -D warnings
-      - run: cargo bench --bench workloads -- --test
+      - run: cargo bench -p small_range_benches --bench workloads -- --test
 
   miri:
     name: miri

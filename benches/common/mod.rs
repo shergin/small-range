@@ -1,5 +1,5 @@
 //! Shared representations, deterministic data and workload kernels for the
-//! `workloads` (criterion) and `showcase` (malevich) benchmarks.
+//! `range_comparison`, `workloads` and `charts` bench targets.
 
 #![allow(dead_code)]
 

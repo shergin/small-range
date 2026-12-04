@@ -4,9 +4,9 @@
 //! `<!-- generated:NAME -->` markers. Run the other benches first:
 //!
 //! ```text
-//! cargo bench --bench range_comparison
-//! cargo bench --bench workloads
-//! cargo bench --bench charts -- --write
+//! cargo bench -p small_range_benches --bench range_comparison
+//! cargo bench -p small_range_benches --bench workloads
+//! cargo bench -p small_range_benches --bench charts -- --write
 //! ```
 
 mod common;
@@ -18,7 +18,7 @@ fn main() {
     let all = charts::load_estimates();
     if all.is_empty() {
         eprintln!(
-            "no criterion results under {}; run `cargo bench --bench workloads` first",
+            "no criterion results under {}; run `cargo bench -p small_range_benches --bench workloads` first",
             charts::criterion_dir().display()
         );
         std::process::exit(1);
@@ -62,7 +62,8 @@ fn main() {
     }
 
     if write {
-        let path = "BENCHMARKS.md";
+        let path = charts::repo_root().join("BENCHMARKS.md");
+        let path = path.as_path();
         let mut doc = std::fs::read_to_string(path).expect("read BENCHMARKS.md");
         let (mut updated, mut missing) = (Vec::new(), Vec::new());
         for (name, body) in &blocks {
@@ -75,11 +76,11 @@ fn main() {
             }
         }
         std::fs::write(path, doc).expect("write BENCHMARKS.md");
-        eprintln!("updated {}: {}", path, updated.join(", "));
+        eprintln!("updated {}: {}", path.display(), updated.join(", "));
         if !missing.is_empty() {
             eprintln!(
                 "printed only (no marker in {}): {}",
-                path,
+                path.display(),
                 missing.join(", ")
             );
         }

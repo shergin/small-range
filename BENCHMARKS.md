@@ -1,11 +1,13 @@
 # Benchmarks
 
-Three bench targets, all on identical deterministic data:
+Three bench targets, all on identical deterministic data. They live in the
+`small_range_benches` package under `benches/`, so the library itself does not
+depend on criterion or malevich. Run them from the repository root:
 
 ```bash
-cargo bench --bench range_comparison      # bulk scans over Vec<Option<range>>
-cargo bench --bench workloads             # the usual patterns
-cargo bench --bench charts -- --write     # regenerate the charts and tables below
+cargo bench -p small_range_benches --bench range_comparison   # bulk scans over Vec<Option<range>>
+cargo bench -p small_range_benches --bench workloads          # the usual patterns
+cargo bench -p small_range_benches --bench charts -- --write  # regenerate the charts and tables below
 ```
 
 Every table and chart between `<!-- generated -->` markers in this file is

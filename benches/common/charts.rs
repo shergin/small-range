@@ -48,13 +48,26 @@ impl Estimate {
     }
 }
 
-/// `$CRITERION_HOME`, else `$CARGO_TARGET_DIR/criterion`, else `target/criterion`.
+/// The repository root. Cargo runs bench targets from the `benches` package
+/// directory, so paths are resolved from here rather than from the current
+/// directory.
+pub fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("benches package sits inside the repository")
+        .to_path_buf()
+}
+
+/// `$CRITERION_HOME`, else `$CARGO_TARGET_DIR/criterion`, else
+/// `target/criterion` under the workspace root, as criterion picks it.
 pub fn criterion_dir() -> PathBuf {
     if let Ok(home) = std::env::var("CRITERION_HOME") {
         return PathBuf::from(home);
     }
-    let target = std::env::var("CARGO_TARGET_DIR").unwrap_or_else(|_| "target".into());
-    Path::new(&target).join("criterion")
+    match std::env::var("CARGO_TARGET_DIR") {
+        Ok(target) => Path::new(&target).join("criterion"),
+        Err(_) => repo_root().join("target").join("criterion"),
+    }
 }
 
 /// Every `new/estimates.json` under the criterion directory.
@@ -425,7 +438,7 @@ pub fn splice(markdown: &str, name: &str, body: &str) -> Option<String> {
 /// Writes the chart as `docs/charts/<name>.svg` and returns the markdown
 /// image link for it.
 pub fn image(name: &str, chart: &Chart) -> std::io::Result<String> {
-    let dir = Path::new("docs").join("charts");
+    let dir = repo_root().join("docs").join("charts");
     fs::create_dir_all(&dir)?;
     fs::write(dir.join(format!("{name}.svg")), chart.svg())?;
     Ok(format!("![{name}](docs/charts/{name}.svg)"))

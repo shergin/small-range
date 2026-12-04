@@ -1,0 +1,35 @@
+[package]
+name = "small_range_benches"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.88"
+description = "Benchmarks and charts for small_range"
+license = "MIT"
+publish = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+
+[dependencies]
+small_range = { path = ".." }
+
+[dev-dependencies]
+criterion = "0.8"
+malevich = "1.21"
+serde_json = "1"
+
+[[bench]]
+name = "range_comparison"
+path = "range_comparison.rs"
+harness = false
+
+[[bench]]
+name = "workloads"
+path = "workloads.rs"
+harness = false
+
+[[bench]]
+name = "charts"
+path = "charts.rs"
+harness = false

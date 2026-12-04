@@ -1,3 +1,6 @@
+[workspace]
+members = ["benches"]
+
 [package]
 name = "small_range"
 version = "2.0.0"
@@ -9,7 +12,8 @@ license = "MIT"
 repository = "https://github.com/shergin/small-range"
 documentation = "https://docs.rs/small_range"
 readme = "README.md"
-exclude = [".github/", "docs/"]
+exclude = [".github/", "docs/", "benches/"]
+autobenches = false
 keywords = ["range", "compact", "memory", "niche", "no-std"]
 categories = ["data-structures", "memory-management", "no-std"]
 
@@ -27,21 +31,7 @@ serde = { version = "1", optional = true, default-features = false }
 
 [dev-dependencies]
 proptest = "1.0"
-criterion = "0.8"
 serde_json = "1"
-malevich = "1.21"
-
-[[bench]]
-name = "range_comparison"
-harness = false
-
-[[bench]]
-name = "workloads"
-harness = false
-
-[[bench]]
-name = "charts"
-harness = false
 
 [package.metadata.docs.rs]
 all-features = true
