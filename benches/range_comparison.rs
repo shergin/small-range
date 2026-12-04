@@ -24,7 +24,7 @@ const LARGE_SIZE: usize = 100_000_000;
 /// Starts stay below 2^24 and lengths below 200 so that every type can hold
 /// the same data. One entry in ten is `None`.
 fn bounds(i: usize) -> Option<(usize, usize)> {
-    (i % 10 != 0).then(|| {
+    (!i.is_multiple_of(10)).then(|| {
         let start = i % 1_000_000;
         (start, start + i % 200)
     })

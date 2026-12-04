@@ -23,15 +23,30 @@ jobs:
           toolchain: ${{ matrix.rust }}
       - run: cargo test
       - run: cargo test --release
+      # Includes new_range, which needs Rust 1.96.
       - run: cargo test --all-features
+      - run: cargo test --release --all-features
+      - run: cargo test --no-default-features
 
   msrv:
-    name: build on MSRV
+    name: test on MSRV (1.85)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.85
-      - run: cargo build --all-features
+      # Every feature but new_range, which needs 1.96.
+      - run: cargo test --features alloc,serde
+      - run: cargo test --no-default-features
+
+  new_range:
+    name: test new_range on 1.96
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.96"
+      - run: cargo test --all-features
 
   no_std:
     name: build for a no_std target
@@ -44,14 +59,14 @@ jobs:
       - run: cargo build --no-default-features --features serde --target thumbv7em-none-eabi
 
   lint:
-    name: fmt, clippy, docs
+    name: fmt, clippy, docs, bench smoke test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      - run: cargo fmt --check
+      - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - run: cargo doc --no-deps --all-features
         env:
@@ -59,13 +74,21 @@ jobs:
       - run: cargo bench -p small_range_benches --bench workloads -- --test
 
   miri:
-    name: miri
+    name: miri (${{ matrix.target }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 64-bit little-endian host, 32-bit usize, and big-endian.
+        target:
+          - x86_64-unknown-linux-gnu
+          - i686-unknown-linux-gnu
+          - s390x-unknown-linux-gnu
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly
         with:
           components: miri
-      - run: cargo miri setup
-      - run: cargo miri test --all-features -- --skip proptest
-      - run: cargo miri test --release --all-features -- --skip proptest
+      - run: cargo miri setup --target ${{ matrix.target }}
+      - run: cargo miri test --target ${{ matrix.target }} --all-features -- --skip proptest
+      - run: cargo miri test --target ${{ matrix.target }} --release --all-features -- --skip proptest
