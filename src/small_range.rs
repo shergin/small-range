@@ -140,6 +140,7 @@ pub struct SmallRange<S: SmallRangeStorage, const LEN_BITS: u32> {
 }
 
 /// Error returned when a range does not fit a [`SmallRange`].
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct OutOfRange {
     /// Requested start.
