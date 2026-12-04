@@ -1,5 +1,6 @@
 use core::fmt;
 use core::hash::Hash;
+use core::mem;
 use core::num::NonZero;
 use core::ops::{Index, IndexMut, Range};
 
@@ -10,8 +11,6 @@ mod sealed {
 /// Storage word of a [`SmallRange`].
 ///
 /// This trait is sealed and implemented for `u16`, `u32`, `u64` and `usize`.
-/// The storage type fixes the size of the range; together with `LEN_BITS` it
-/// fixes the capacity of the start and length fields.
 pub trait SmallRangeStorage: sealed::Sealed + Copy + Eq + Ord + Hash + 'static {
     /// Width of the storage word in bits.
     const BITS: u32;
@@ -19,17 +18,7 @@ pub trait SmallRangeStorage: sealed::Sealed + Copy + Eq + Ord + Hash + 'static {
     #[doc(hidden)]
     type NonZeroWord: Copy + Eq + Ord + Hash;
     #[doc(hidden)]
-    fn to_u64(self) -> u64;
-    #[doc(hidden)]
-    fn from_u64_truncating(word: u64) -> Self;
-    #[doc(hidden)]
-    fn new_nonzero(word: Self) -> Option<Self::NonZeroWord>;
-    #[doc(hidden)]
-    /// # Safety
-    /// `word` must be nonzero.
-    unsafe fn new_nonzero_unchecked(word: Self) -> Self::NonZeroWord;
-    #[doc(hidden)]
-    fn get(nz: Self::NonZeroWord) -> Self;
+    const NAME: &'static str;
 }
 
 macro_rules! impl_storage {
@@ -39,36 +28,81 @@ macro_rules! impl_storage {
         impl SmallRangeStorage for $S {
             const BITS: u32 = <$S>::BITS;
             type NonZeroWord = NonZero<$S>;
-
-            #[inline(always)]
-            fn to_u64(self) -> u64 {
-                self as u64
-            }
-
-            #[inline(always)]
-            fn from_u64_truncating(word: u64) -> Self {
-                word as $S
-            }
-
-            #[inline(always)]
-            fn new_nonzero(word: Self) -> Option<NonZero<$S>> {
-                NonZero::new(word)
-            }
-
-            #[inline(always)]
-            unsafe fn new_nonzero_unchecked(word: Self) -> NonZero<$S> {
-                // SAFETY: forwarded to the caller.
-                unsafe { NonZero::new_unchecked(word) }
-            }
-
-            #[inline(always)]
-            fn get(nz: NonZero<$S>) -> Self {
-                nz.get()
-            }
+            const NAME: &'static str = stringify!($S);
         }
     )*};
 }
 impl_storage!(u16, u32, u64, usize);
+
+/// Reinterprets a value as another type of the same layout.
+///
+/// # Safety
+///
+/// `A` and `B` must have the same size, and every valid `A` must be a valid
+/// `B`. Here they are always the same integer type under two names: the
+/// storage trait is sealed, so `S` is the unsigned integer of `S::BITS` bits
+/// and `S::NonZeroWord` is its `NonZero`.
+#[inline(always)]
+const unsafe fn same<A: Copy, B: Copy>(a: A) -> B {
+    assert!(size_of::<A>() == size_of::<B>());
+    // SAFETY: forwarded to the caller.
+    unsafe { mem::transmute_copy(&a) }
+}
+
+/// Fixed-capacity message buffer, so that panics carry the offending values
+/// in `const` evaluation as well as at run time.
+struct Message {
+    buf: [u8; 192],
+    len: usize,
+}
+
+impl Message {
+    const fn new() -> Self {
+        Self {
+            buf: [0; 192],
+            len: 0,
+        }
+    }
+
+    const fn text(mut self, s: &str) -> Self {
+        let bytes = s.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() && self.len < self.buf.len() {
+            self.buf[self.len] = bytes[i];
+            self.len += 1;
+            i += 1;
+        }
+        self
+    }
+
+    const fn number(mut self, mut n: u64) -> Self {
+        let mut digits = [0u8; 20];
+        let mut i = digits.len();
+        loop {
+            i -= 1;
+            digits[i] = b'0' + (n % 10) as u8;
+            n /= 10;
+            if n == 0 {
+                break;
+            }
+        }
+        while i < digits.len() && self.len < self.buf.len() {
+            self.buf[self.len] = digits[i];
+            self.len += 1;
+            i += 1;
+        }
+        self
+    }
+
+    #[track_caller]
+    const fn panic(&self) -> ! {
+        let (head, _) = self.buf.split_at(self.len);
+        match core::str::from_utf8(head) {
+            Ok(message) => panic!("{}", message),
+            Err(_) => panic!("SmallRange: range does not fit"),
+        }
+    }
+}
 
 /// A half-open range `start..end` packed into a single storage word.
 ///
@@ -139,10 +173,22 @@ impl fmt::Display for OutOfRange {
 impl core::error::Error for OutOfRange {}
 
 impl<S: SmallRangeStorage, const LEN_BITS: u32> SmallRange<S, LEN_BITS> {
-    const VALID: () = assert!(
-        LEN_BITS >= 1 && LEN_BITS < S::BITS,
-        "SmallRange: LEN_BITS must be at least 1 and less than the storage width"
-    );
+    const VALID: () = {
+        assert!(
+            LEN_BITS >= 1 && LEN_BITS < S::BITS,
+            "SmallRange: LEN_BITS must be at least 1 and less than the storage width"
+        );
+        assert!(S::BITS == 16 || S::BITS == 32 || S::BITS == 64);
+        assert!(size_of::<S>() * 8 == S::BITS as usize);
+        assert!(size_of::<S::NonZeroWord>() == size_of::<S>());
+    };
+
+    /// Whether `start + len` can exceed `usize::MAX` within capacity. Only
+    /// true when the storage is wider than `usize`.
+    const END_CAN_OVERFLOW: bool = Self::MAX_START.checked_add(Self::MAX_LEN).is_none();
+
+    /// The empty range `0..0`.
+    pub const EMPTY: Self = Self::new(0, 0);
 
     /// Number of bits holding the start.
     pub const START_BITS: u32 = {
@@ -176,20 +222,72 @@ impl<S: SmallRangeStorage, const LEN_BITS: u32> SmallRange<S, LEN_BITS> {
         }
     };
 
+    /// Packs a start and a length that are within capacity.
     #[inline(always)]
-    fn pack(start: usize, len: usize) -> S {
-        S::from_u64_truncating(((start as u64) << LEN_BITS) | (len as u64 + 1))
+    const fn pack(start: usize, len: usize) -> Option<Self> {
+        Self::from_word(((start as u64) << LEN_BITS) | (len as u64 + 1))
+    }
+
+    /// Packs `start` and `len` when `fits` holds and gives `None` otherwise,
+    /// without branching on `fits`: a range out of capacity becomes the zero
+    /// word, which is the `None` of the result.
+    #[inline(always)]
+    const fn pack_if(fits: bool, start: usize, len: usize) -> Option<Self> {
+        let word = ((start as u64) << LEN_BITS) | (len as u64).wrapping_add(1);
+        Self::from_word(word & (fits as u64).wrapping_neg())
+    }
+
+    /// Whether `start..start + len` is within capacity. The two field checks
+    /// already bound the end unless the storage is wider than `usize`.
+    #[inline(always)]
+    const fn fits_start_len(start: usize, len: usize) -> bool {
+        (start <= Self::MAX_START)
+            & (len <= Self::MAX_LEN)
+            & (!Self::END_CAN_OVERFLOW || start.checked_add(len).is_some())
+    }
+
+    /// Narrows a word that fits the storage. Zero gives `None`.
+    #[inline(always)]
+    const fn from_word(word: u64) -> Option<Self> {
+        let () = Self::VALID;
+        // SAFETY: in each arm both types are the same `NonZero` integer.
+        let bits = unsafe {
+            match S::BITS {
+                16 => match NonZero::new(word as u16) {
+                    Some(nz) => same::<NonZero<u16>, S::NonZeroWord>(nz),
+                    None => return None,
+                },
+                32 => match NonZero::new(word as u32) {
+                    Some(nz) => same::<NonZero<u32>, S::NonZeroWord>(nz),
+                    None => return None,
+                },
+                _ => match NonZero::new(word) {
+                    Some(nz) => same::<NonZero<u64>, S::NonZeroWord>(nz),
+                    None => return None,
+                },
+            }
+        };
+        Some(Self { bits })
     }
 
     #[inline(always)]
-    fn word(self) -> u64 {
-        S::get(self.bits).to_u64()
+    const fn word(self) -> u64 {
+        let () = Self::VALID;
+        // SAFETY: in each arm both types are the same `NonZero` integer.
+        unsafe {
+            match S::BITS {
+                16 => same::<S::NonZeroWord, NonZero<u16>>(self.bits).get() as u64,
+                32 => same::<S::NonZeroWord, NonZero<u32>>(self.bits).get() as u64,
+                _ => same::<S::NonZeroWord, NonZero<u64>>(self.bits).get(),
+            }
+        }
     }
 
     /// Creates the range `start..end`, or `None` if it does not fit.
     ///
     /// Returns `None` when `start > end`, when `start > MAX_START`, or when
-    /// `end - start > MAX_LEN`. Compiles branch-free.
+    /// `end - start > MAX_LEN`. The checks are combined without branching, so
+    /// a mispredicted failure costs nothing extra.
     ///
     /// ```
     /// use small_range::SmallRange;
@@ -202,14 +300,10 @@ impl<S: SmallRangeStorage, const LEN_BITS: u32> SmallRange<S, LEN_BITS> {
     /// ```
     #[inline]
     #[must_use]
-    pub fn try_new(start: usize, end: usize) -> Option<Self> {
-        if start > end || start > Self::MAX_START || end - start > Self::MAX_LEN {
-            return None;
-        }
-        // The length field is in 1..=LEN_MASK, so the word is nonzero and
-        // `new_nonzero` never returns `None`; the compiler folds the check.
-        let bits = S::new_nonzero(Self::pack(start, end - start))?;
-        Some(Self { bits })
+    pub const fn try_new(start: usize, end: usize) -> Option<Self> {
+        let len = end.wrapping_sub(start);
+        let fits = (start <= end) & (start <= Self::MAX_START) & (len <= Self::MAX_LEN);
+        Self::pack_if(fits, start, len)
     }
 
     /// Creates the range `start..end`.
@@ -227,18 +321,23 @@ impl<S: SmallRangeStorage, const LEN_BITS: u32> SmallRange<S, LEN_BITS> {
     #[inline]
     #[must_use]
     #[track_caller]
-    pub fn new(start: usize, end: usize) -> Self {
-        match Self::try_new(start, end) {
-            Some(range) => range,
-            None => Self::out_of_range(start, end),
+    pub const fn new(start: usize, end: usize) -> Self {
+        // Short-circuit checks here: three predictable branches to a cold
+        // path beat the branch-free form when the caller is going to panic
+        // on failure anyway.
+        if start <= end && start <= Self::MAX_START && end - start <= Self::MAX_LEN {
+            if let Some(range) = Self::pack(start, end - start) {
+                return range;
+            }
         }
+        Self::out_of_range(start, end)
     }
 
     /// Creates the range `start..start + len`, or `None` if it does not fit.
     #[inline]
     #[must_use]
-    pub fn try_from_start_len(start: usize, len: usize) -> Option<Self> {
-        Self::try_new(start, start.checked_add(len)?)
+    pub const fn try_from_start_len(start: usize, len: usize) -> Option<Self> {
+        Self::pack_if(Self::fits_start_len(start, len), start, len)
     }
 
     /// Creates the range `start..start + len`.
@@ -249,10 +348,28 @@ impl<S: SmallRangeStorage, const LEN_BITS: u32> SmallRange<S, LEN_BITS> {
     #[inline]
     #[must_use]
     #[track_caller]
-    pub fn from_start_len(start: usize, len: usize) -> Self {
+    pub const fn from_start_len(start: usize, len: usize) -> Self {
+        if Self::fits_start_len(start, len) {
+            if let Some(range) = Self::pack(start, len) {
+                return range;
+            }
+        }
+        Self::start_len_out_of_range(start, len)
+    }
+
+    #[cold]
+    #[inline(never)]
+    #[track_caller]
+    const fn start_len_out_of_range(start: usize, len: usize) -> ! {
         match start.checked_add(len) {
-            Some(end) => Self::new(start, end),
-            None => panic!("SmallRange: start {start} + len {len} overflows usize"),
+            Some(end) => Self::out_of_range(start, end),
+            None => Self::name()
+                .text(": start ")
+                .number(start as u64)
+                .text(" + len ")
+                .number(len as u64)
+                .text(" overflows usize")
+                .panic(),
         }
     }
 
@@ -266,51 +383,72 @@ impl<S: SmallRangeStorage, const LEN_BITS: u32> SmallRange<S, LEN_BITS> {
     /// checks compile to three predictable branches.
     #[inline]
     #[must_use]
-    pub unsafe fn new_unchecked(start: usize, end: usize) -> Self {
+    pub const unsafe fn new_unchecked(start: usize, end: usize) -> Self {
         debug_assert!(
             start <= end && start <= Self::MAX_START && end - start <= Self::MAX_LEN,
             "SmallRange::new_unchecked called with an out-of-range value"
         );
-        // SAFETY: the caller guarantees the bounds, so the length field is at
-        // least 1 and the packed word is nonzero.
-        let bits = unsafe { S::new_nonzero_unchecked(Self::pack(start, end - start)) };
-        Self { bits }
+        match Self::pack(start, end - start) {
+            Some(range) => range,
+            // SAFETY: the caller guarantees the bounds, so the length field
+            // is at least 1 and the packed word is nonzero.
+            None => unsafe { core::hint::unreachable_unchecked() },
+        }
     }
 
     #[cold]
     #[inline(never)]
     #[track_caller]
-    fn out_of_range(start: usize, end: usize) -> ! {
-        panic!(
-            "{}: {}",
-            core::any::type_name::<Self>(),
-            OutOfRange {
-                start,
-                end,
-                max_start: Self::MAX_START,
-                max_len: Self::MAX_LEN,
-            }
-        )
+    const fn out_of_range(start: usize, end: usize) -> ! {
+        let message = Self::name();
+        let message = if start > end {
+            message
+                .text(": invalid range ")
+                .number(start as u64)
+                .text("..")
+                .number(end as u64)
+                .text(": start exceeds end")
+        } else {
+            message
+                .text(": range ")
+                .number(start as u64)
+                .text("..")
+                .number(end as u64)
+                .text(" does not fit: max start is ")
+                .number(Self::MAX_START as u64)
+                .text(", max length is ")
+                .number(Self::MAX_LEN as u64)
+        };
+        message.panic()
+    }
+
+    const fn name() -> Message {
+        Message::new()
+            .text("SmallRange<")
+            .text(S::NAME)
+            .text(", ")
+            .number(LEN_BITS as u64)
+            .text(">")
     }
 
     /// Start of the range, inclusive.
     #[inline]
     #[must_use]
-    pub fn start(self) -> usize {
+    pub const fn start(self) -> usize {
         (self.word() >> LEN_BITS) as usize
     }
 
     /// End of the range, exclusive.
     #[inline]
     #[must_use]
-    pub fn end(self) -> usize {
+    pub const fn end(self) -> usize {
         self.start() + self.len()
     }
 
     /// Number of elements in the range.
     #[inline]
     #[must_use]
-    pub fn len(self) -> usize {
+    pub const fn len(self) -> usize {
         // The length field is at least 1, so subtracting before masking never
         // borrows out of the field. Doing it in this order lets loops over
         // `Option<SmallRange>` auto-vectorize.
@@ -320,14 +458,14 @@ impl<S: SmallRangeStorage, const LEN_BITS: u32> SmallRange<S, LEN_BITS> {
     /// Whether the range contains no elements.
     #[inline]
     #[must_use]
-    pub fn is_empty(self) -> bool {
+    pub const fn is_empty(self) -> bool {
         self.word() & Self::LEN_MASK == 1
     }
 
     /// The equivalent standard range.
     #[inline]
     #[must_use]
-    pub fn to_range(self) -> Range<usize> {
+    pub const fn to_range(self) -> Range<usize> {
         let start = self.start();
         start..start + self.len()
     }
@@ -344,7 +482,7 @@ impl<S: SmallRangeStorage, const LEN_BITS: u32> SmallRange<S, LEN_BITS> {
     /// ```
     #[inline]
     #[must_use]
-    pub fn contains(self, value: usize) -> bool {
+    pub const fn contains(self, value: usize) -> bool {
         value.wrapping_sub(self.start()) < self.len()
     }
 
@@ -361,7 +499,7 @@ impl<S: SmallRangeStorage, const LEN_BITS: u32> SmallRange<S, LEN_BITS> {
     /// ```
     #[inline]
     #[must_use]
-    pub fn overlaps(self, other: Self) -> bool {
+    pub const fn overlaps(self, other: Self) -> bool {
         !self.is_empty()
             && !other.is_empty()
             && self.start() < other.end()
@@ -378,8 +516,9 @@ impl<S: SmallRangeStorage, const LEN_BITS: u32> SmallRange<S, LEN_BITS> {
     /// ```
     #[inline]
     #[must_use]
-    pub fn to_bits(self) -> S {
-        S::get(self.bits)
+    pub const fn to_bits(self) -> S {
+        // SAFETY: `S::NonZeroWord` is `NonZero<S>`, which has the layout of `S`.
+        unsafe { same::<S::NonZeroWord, S>(self.bits) }
     }
 
     /// Rebuilds a range from a packed word, or `None` if the word is not a
@@ -395,8 +534,16 @@ impl<S: SmallRangeStorage, const LEN_BITS: u32> SmallRange<S, LEN_BITS> {
     /// ```
     #[inline]
     #[must_use]
-    pub fn from_bits(bits: S) -> Option<Self> {
-        let word = bits.to_u64();
+    pub const fn from_bits(bits: S) -> Option<Self> {
+        let () = Self::VALID;
+        // SAFETY: in each arm both types are the same integer.
+        let word = unsafe {
+            match S::BITS {
+                16 => same::<S, u16>(bits) as u64,
+                32 => same::<S, u32>(bits) as u64,
+                _ => same::<S, u64>(bits),
+            }
+        };
         let len_field = word & Self::LEN_MASK;
         if len_field == 0 {
             return None;
@@ -406,9 +553,10 @@ impl<S: SmallRangeStorage, const LEN_BITS: u32> SmallRange<S, LEN_BITS> {
         if start > Self::MAX_START as u64 || len > Self::MAX_LEN as u64 {
             return None;
         }
-        (start as usize).checked_add(len as usize)?;
-        let bits = S::new_nonzero(bits)?;
-        Some(Self { bits })
+        if (start as usize).checked_add(len as usize).is_none() {
+            return None;
+        }
+        Self::from_word(word)
     }
 }
 
@@ -416,7 +564,7 @@ impl<S: SmallRangeStorage, const LEN_BITS: u32> Default for SmallRange<S, LEN_BI
     /// The empty range `0..0`.
     #[inline]
     fn default() -> Self {
-        Self::new(0, 0)
+        Self::EMPTY
     }
 }
 
