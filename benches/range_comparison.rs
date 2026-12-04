@@ -1,5 +1,6 @@
-//! Compares `Option<Range<usize>>`, `Option<Range<u32>>`, and two `SmallRange`
-//! splits on scans, lookups and creation.
+//! Compares `Option<Range<usize>>`, `Option<Range<u32>>`, a hand-rolled
+//! `{u32, NonZeroU32}` struct and two `SmallRange` splits on scans, lookups
+//! and creation.
 //!
 //! `Option<Range<u32>>` is the fair size baseline: it holds the same value
 //! space as `SmallRange<u64, 32>`. `Option<Range<usize>>` is what most code
@@ -7,6 +8,7 @@
 
 mod common;
 
+use common::{HandRolled, Repr};
 use criterion::{criterion_group, BenchmarkId, Criterion, Throughput};
 use small_range::SmallRange;
 use std::hint::black_box;
@@ -40,6 +42,7 @@ fn gen_all(count: usize) -> Data {
     Data {
         std_usize: gen(count, |s, e| s..e),
         std_u32: gen(count, |s, e| s as u32..e as u32),
+        hand: gen(count, HandRolled::make),
         sym: gen(count, Sym::new),
         asym: gen(count, Asym::new),
     }
@@ -48,6 +51,7 @@ fn gen_all(count: usize) -> Data {
 struct Data {
     std_usize: Vec<Option<Range<usize>>>,
     std_u32: Vec<Option<Range<u32>>>,
+    hand: Vec<Option<HandRolled>>,
     sym: Vec<Option<Sym>>,
     asym: Vec<Option<Asym>>,
 }
@@ -77,6 +81,18 @@ fn bench_sum_len(c: &mut Criterion) {
                     data.iter()
                         .flatten()
                         .map(|r| (r.end - r.start) as usize)
+                        .fold(0usize, |a, x| a.wrapping_add(x))
+                })
+            },
+        );
+        group.bench_with_input(
+            BenchmarkId::new("Option<{u32, NonZeroU32}>", size),
+            &d.hand,
+            |b, data| {
+                b.iter(|| {
+                    data.iter()
+                        .flatten()
+                        .map(Repr::len)
                         .fold(0usize, |a, x| a.wrapping_add(x))
                 })
             },
@@ -134,6 +150,18 @@ fn bench_sum_start(c: &mut Criterion) {
                     data.iter()
                         .flatten()
                         .map(|r| r.start as usize)
+                        .fold(0usize, |a, x| a.wrapping_add(x))
+                })
+            },
+        );
+        group.bench_with_input(
+            BenchmarkId::new("Option<{u32, NonZeroU32}>", size),
+            &d.hand,
+            |b, data| {
+                b.iter(|| {
+                    data.iter()
+                        .flatten()
+                        .map(Repr::start)
                         .fold(0usize, |a, x| a.wrapping_add(x))
                 })
             },
@@ -202,6 +230,21 @@ fn bench_contains(c: &mut Criterion) {
             },
         );
         group.bench_with_input(
+            BenchmarkId::new("Option<{u32, NonZeroU32}>", size),
+            &d.hand,
+            |b, data| {
+                b.iter(|| {
+                    data.iter()
+                        .enumerate()
+                        .filter(|(i, r)| {
+                            r.as_ref()
+                                .is_some_and(|r| r.indices().contains(&(i % 1_000_000 + 50)))
+                        })
+                        .count()
+                })
+            },
+        );
+        group.bench_with_input(
             BenchmarkId::new("Option<SmallRange<u64, 32>>", size),
             &d.sym,
             |b, data| {
@@ -240,6 +283,13 @@ fn bench_creation(c: &mut Criterion) {
         b.iter(|| {
             gen(black_box(size), |s, e| {
                 black_box(s) as u32..black_box(e) as u32
+            })
+        })
+    });
+    group.bench_function("Option<{u32, NonZeroU32}>", |b| {
+        b.iter(|| {
+            gen(black_box(size), |s, e| {
+                HandRolled::make(black_box(s), black_box(e))
             })
         })
     });
@@ -293,6 +343,21 @@ fn bench_large_scan(c: &mut Criterion) {
     );
     drop(data);
 
+    let data = gen(size, HandRolled::make);
+    group.bench_with_input(
+        BenchmarkId::new("Option<{u32, NonZeroU32}>", size),
+        &data,
+        |b, data| {
+            b.iter(|| {
+                data.iter()
+                    .flatten()
+                    .map(Repr::len)
+                    .fold(0usize, |a, x| a.wrapping_add(x))
+            })
+        },
+    );
+    drop(data);
+
     let data = gen(size, Sym::new);
     group.bench_with_input(
         BenchmarkId::new("Option<SmallRange<u64, 32>>", size),
@@ -333,6 +398,10 @@ fn print_layout() {
     println!(
         "Option<Range<u32>>            {:>2} bytes",
         size_of::<Option<Range<u32>>>()
+    );
+    println!(
+        "Option<{{u32, NonZeroU32}}>     {:>2} bytes",
+        size_of::<Option<HandRolled>>()
     );
     println!(
         "Option<SmallRange<u64, 32>>   {:>2} bytes",
