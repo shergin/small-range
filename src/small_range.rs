@@ -191,6 +191,9 @@ impl<S: SmallRangeStorage, const LEN_BITS: u32> SmallRange<S, LEN_BITS> {
     /// The empty range `0..0`.
     pub const EMPTY: Self = Self::new(0, 0);
 
+    /// Number of bits holding the length, the second type parameter.
+    pub const LEN_BITS: u32 = LEN_BITS;
+
     /// Number of bits holding the start.
     pub const START_BITS: u32 = {
         let () = Self::VALID;
@@ -471,6 +474,34 @@ impl<S: SmallRangeStorage, const LEN_BITS: u32> SmallRange<S, LEN_BITS> {
         start..start + self.len()
     }
 
+    /// The indices of the range, in order. Same as iterating the range.
+    #[inline]
+    #[must_use]
+    pub const fn iter(self) -> Range<usize> {
+        self.to_range()
+    }
+
+    /// The range with the same start and a new end.
+    ///
+    /// This is the usual way to close a range that was opened as
+    /// `new(position, position)` while filling a buffer.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `start..end` does not fit, like [`new`](Self::new).
+    ///
+    /// ```
+    /// use small_range::SmallRange;
+    /// type R = SmallRange<u32, 8>;
+    /// assert_eq!(R::new(4, 4).with_end(9), R::new(4, 9));
+    /// ```
+    #[inline]
+    #[must_use]
+    #[track_caller]
+    pub const fn with_end(self, end: usize) -> Self {
+        Self::new(self.start(), end)
+    }
+
     /// Whether `start <= value < end`.
     ///
     /// ```
@@ -571,7 +602,27 @@ impl<S: SmallRangeStorage, const LEN_BITS: u32> Default for SmallRange<S, LEN_BI
 
 impl<S: SmallRangeStorage, const LEN_BITS: u32> fmt::Debug for SmallRange<S, LEN_BITS> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}..{}", self.start(), self.end())
+        // Through the std range, so that width, padding and hex flags apply
+        // to each bound the way they do there.
+        fmt::Debug::fmt(&self.to_range(), f)
+    }
+}
+
+impl<S: SmallRangeStorage, const LEN_BITS: u32> PartialEq<Range<usize>>
+    for SmallRange<S, LEN_BITS>
+{
+    #[inline]
+    fn eq(&self, other: &Range<usize>) -> bool {
+        self.start() == other.start && self.end() == other.end
+    }
+}
+
+impl<S: SmallRangeStorage, const LEN_BITS: u32> PartialEq<SmallRange<S, LEN_BITS>>
+    for Range<usize>
+{
+    #[inline]
+    fn eq(&self, other: &SmallRange<S, LEN_BITS>) -> bool {
+        other == self
     }
 }
 
