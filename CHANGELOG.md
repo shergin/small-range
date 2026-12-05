@@ -14,7 +14,8 @@ Breaking redesign around a configurable start/length split.
 - `from_start_len`, `try_from_start_len`, `unsafe new_unchecked`.
 - `with_end`, which keeps the start and sets a new end, and `iter`.
 - `PartialEq<Range<usize>>` in both directions, so `r == (3..7)` and
-  `(3..7) == r` work.
+  `(3..7) == r` work. A right-hand side whose type is inferred, such as
+  `r == x.into()`, now needs a type annotation.
 - `to_bits` and `from_bits`; the encoding is now documented public API.
 - `Ord` and `PartialOrd`, ordering by start and then by length.
 - `Index` and `IndexMut` on `[T]` and `str`, and behind the default `alloc`
